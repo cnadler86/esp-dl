@@ -8,21 +8,26 @@ static const char *path = (const char *)human_face_detect_espdl;
 static const char *path = "human_face_det";
 #else
 #if !defined(CONFIG_BSP_SD_MOUNT_POINT)
-#define CONFIG_BSP_SD_MOUNT_POINT "/sdcard"
+#define CONFIG_BSP_SD_MOUNT_POINT "/models"
 #endif
 #endif
+
 namespace human_face_detect {
 
-MSR::MSR(const char *model_name, float score_thr, float nms_thr)
+MSR::MSR(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path)
 {
+    if (direct_vfs_path) {
+        m_model = new dl::Model(model_name, fbs::MODEL_LOCATION_IN_SDCARD);
+    } else {
 #if !CONFIG_HUMAN_FACE_DETECT_MODEL_IN_SDCARD
-    m_model = new dl::Model(
-        path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION));
+        m_model = new dl::Model(
+            path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION));
 #else
-    auto sd_path =
-        std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_DETECT_MODEL_SDCARD_DIR / model_name;
-    m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
+        auto sd_path =
+            std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_DETECT_MODEL_SDCARD_DIR / model_name;
+        m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
 #endif
+    }
     m_model->minimize();
     m_image_preprocessor = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {1, 1, 1}, true);
     m_postprocessor =
@@ -34,16 +39,20 @@ MSR::MSR(const char *model_name, float score_thr, float nms_thr)
                                          {{8, 8, 9, 9, {{16, 16}, {32, 32}}}, {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
 }
 
-MNP::MNP(const char *model_name, float score_thr, float nms_thr)
+MNP::MNP(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path)
 {
+    if (direct_vfs_path) {
+        m_model = new dl::Model(model_name, fbs::MODEL_LOCATION_IN_SDCARD);
+    } else {
 #if !CONFIG_HUMAN_FACE_DETECT_MODEL_IN_SDCARD
-    m_model = new dl::Model(
-        path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION));
+        m_model = new dl::Model(
+            path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION));
 #else
-    auto sd_path =
-        std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_DETECT_MODEL_SDCARD_DIR / model_name;
-    m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
+        auto sd_path =
+            std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_DETECT_MODEL_SDCARD_DIR / model_name;
+        m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
 #endif
+    }
     m_model->minimize();
     m_image_preprocessor = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {1, 1, 1}, true);
     m_postprocessor = new dl::detect::MNPPostprocessor(
@@ -148,16 +157,20 @@ dl::Model *MSRMNP::get_raw_model(int idx)
     }
 }
 
-ESPDet::ESPDet(const char *model_name, float score_thr, float nms_thr)
+ESPDet::ESPDet(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path)
 {
+    if (direct_vfs_path) {
+        m_model = new dl::Model(model_name, fbs::MODEL_LOCATION_IN_SDCARD);
+    } else {
 #if !CONFIG_HUMAN_FACE_DETECT_MODEL_IN_SDCARD
-    m_model = new dl::Model(
-        path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION));
+        m_model = new dl::Model(
+            path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION));
 #else
-    auto sd_path =
-        std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_DETECT_MODEL_SDCARD_DIR / model_name;
-    m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
+        auto sd_path =
+            std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_DETECT_MODEL_SDCARD_DIR / model_name;
+        m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
 #endif
+    }
     m_model->minimize();
     m_image_preprocessor = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {255, 255, 255});
     m_image_preprocessor->enable_letterbox({114, 114, 114});
@@ -169,6 +182,7 @@ ESPDet::ESPDet(const char *model_name, float score_thr, float nms_thr)
 
 HumanFaceDetect::HumanFaceDetect(model_type_t model_type, bool lazy_load) : m_model_type(model_type)
 {
+    m_model = nullptr;
     switch (model_type) {
     case model_type_t::MSRMNP_S8_V1:
         m_score_thr[0] = human_face_detect::MSR::default_score_thr;
@@ -182,15 +196,60 @@ HumanFaceDetect::HumanFaceDetect(model_type_t model_type, bool lazy_load) : m_mo
         m_nms_thr[0] = human_face_detect::ESPDet::default_nms_thr;
         break;
     }
-    if (lazy_load) {
-        m_model = nullptr;
-    } else {
+    if (!lazy_load) {
+        load_model();
+    }
+}
+
+HumanFaceDetect::HumanFaceDetect(const char *model_path, float score_thr, float nms_thr, bool lazy_load) :
+    m_model_type(model_type_t::ESPDET_PICO_224_224_FACE), m_model_path(model_path ? model_path : "")
+{
+    m_model = nullptr;
+    m_score_thr[0] = score_thr;
+    m_nms_thr[0] = nms_thr;
+    if (!lazy_load) {
+        load_model();
+    }
+}
+
+HumanFaceDetect::HumanFaceDetect(const char *msr_model_path,
+                                 const char *mnp_model_path,
+                                 float msr_score_thr,
+                                 float msr_nms_thr,
+                                 float mnp_score_thr,
+                                 float mnp_nms_thr,
+                                 bool lazy_load) :
+    m_model_type(model_type_t::MSRMNP_S8_V1),
+    m_model_path(msr_model_path ? msr_model_path : ""),
+    m_mnp_model_path(mnp_model_path ? mnp_model_path : "")
+{
+    m_model = nullptr;
+    m_score_thr[0] = msr_score_thr;
+    m_nms_thr[0] = msr_nms_thr;
+    m_score_thr[1] = mnp_score_thr;
+    m_nms_thr[1] = mnp_nms_thr;
+    if (!lazy_load) {
         load_model();
     }
 }
 
 void HumanFaceDetect::load_model()
 {
+    if (!m_model_path.empty()) {
+        if (!m_mnp_model_path.empty()) {
+            m_model = new human_face_detect::MSRMNP(m_model_path.c_str(),
+                                                    m_score_thr[0],
+                                                    m_nms_thr[0],
+                                                    m_mnp_model_path.c_str(),
+                                                    m_score_thr[1],
+                                                    m_nms_thr[1],
+                                                    true);
+        } else {
+            m_model = new human_face_detect::ESPDet(m_model_path.c_str(), m_score_thr[0], m_nms_thr[0], true);
+        }
+        return;
+    }
+
     switch (m_model_type) {
     case model_type_t::MSRMNP_S8_V1: {
 #if CONFIG_FLASH_HUMAN_FACE_DETECT_MSRMNP_S8_V1 || CONFIG_HUMAN_FACE_DETECT_MODEL_IN_SDCARD

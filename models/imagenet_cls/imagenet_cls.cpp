@@ -8,19 +8,25 @@ static const char *path = (const char *)imagenet_cls_espdl;
 static const char *path = "imagenet_cls";
 #else
 #if !defined(CONFIG_BSP_SD_MOUNT_POINT)
-#define CONFIG_BSP_SD_MOUNT_POINT "/sdcard"
+#define CONFIG_BSP_SD_MOUNT_POINT "/models"
 #endif
 #endif
+
 namespace imagenet_cls {
-MobileNetV2::MobileNetV2(const char *model_name, int topk, float score_thr)
+MobileNetV2::MobileNetV2(const char *model_name, int topk, float score_thr, bool direct_vfs_path)
 {
+    if (direct_vfs_path) {
+        m_model = new dl::Model(model_name, fbs::MODEL_LOCATION_IN_SDCARD);
+    } else {
 #if !CONFIG_IMAGENET_CLS_MODEL_IN_SDCARD
-    m_model =
-        new dl::Model(path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_IMAGENET_CLS_MODEL_LOCATION));
+        m_model =
+            new dl::Model(path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_IMAGENET_CLS_MODEL_LOCATION));
 #else
-    auto sd_path = std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_IMAGENET_CLS_MODEL_SDCARD_DIR / model_name;
-    m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
+        auto sd_path =
+            std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_IMAGENET_CLS_MODEL_SDCARD_DIR / model_name;
+        m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
 #endif
+    }
     m_model->minimize();
     m_image_preprocessor =
         new dl::image::ImagePreprocessor(m_model, {123.675, 116.28, 103.53}, {58.395, 57.12, 57.375});
@@ -30,21 +36,35 @@ MobileNetV2::MobileNetV2(const char *model_name, int topk, float score_thr)
 
 ImageNetCls::ImageNetCls(model_type_t model_type, bool lazy_load) : m_model_type(model_type)
 {
+    m_model = nullptr;
     switch (model_type) {
     case model_type_t::MOBILENETV2_S8_V1:
         m_topk = imagenet_cls::MobileNetV2::default_topk;
         m_score_thr = imagenet_cls::MobileNetV2::default_score_thr;
         break;
     }
-    if (lazy_load) {
-        m_model = nullptr;
-    } else {
+    if (!lazy_load) {
+        load_model();
+    }
+}
+
+ImageNetCls::ImageNetCls(const char *model_path, int topk, float score_thr, bool lazy_load) :
+    m_model_type(model_type_t::MOBILENETV2_S8_V1), m_model_path(model_path ? model_path : "")
+{
+    m_model = nullptr;
+    m_topk = topk;
+    m_score_thr = score_thr;
+    if (!lazy_load) {
         load_model();
     }
 }
 
 void ImageNetCls::load_model()
 {
+    if (!m_model_path.empty()) {
+        m_model = new imagenet_cls::MobileNetV2(m_model_path.c_str(), m_topk, m_score_thr, true);
+        return;
+    }
     switch (m_model_type) {
     case model_type_t::MOBILENETV2_S8_V1:
 #if CONFIG_FLASH_IMAGENET_CLS_MOBILENETV2_S8_V1 || CONFIG_IMAGENET_CLS_MODEL_IN_SDCARD

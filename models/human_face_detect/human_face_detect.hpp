@@ -4,13 +4,14 @@
 #include "dl_detect_espdet_postprocessor.hpp"
 #include "dl_detect_mnp_postprocessor.hpp"
 #include "dl_detect_msr_postprocessor.hpp"
+#include <string>
 
 namespace human_face_detect {
 class MSR : public dl::detect::DetectImpl {
 public:
     static constexpr float default_score_thr = 0.5;
     static constexpr float default_nms_thr = 0.5;
-    MSR(const char *model_name, float score_thr, float nms_thr);
+    MSR(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path = false);
 };
 
 class MNP {
@@ -22,7 +23,7 @@ private:
 public:
     static constexpr float default_score_thr = 0.5;
     static constexpr float default_nms_thr = 0.5;
-    MNP(const char *model_name, float score_thr, float nms_thr);
+    MNP(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path = false);
     ~MNP();
     MNP &set_score_thr(float score_thr);
     MNP &set_nms_thr(float nms_thr);
@@ -41,8 +42,10 @@ public:
            float msr_nms_thr,
            const char *mnp_model_name,
            float mnp_score_thr,
-           float mnp_nms_thr) :
-        m_msr(msr_model_name, msr_score_thr, msr_nms_thr), m_mnp(mnp_model_name, mnp_score_thr, mnp_nms_thr)
+           float mnp_nms_thr,
+           bool direct_vfs_path = false) :
+        m_msr(msr_model_name, msr_score_thr, msr_nms_thr, direct_vfs_path),
+        m_mnp(mnp_model_name, mnp_score_thr, mnp_nms_thr, direct_vfs_path)
     {
     }
 
@@ -56,7 +59,7 @@ class ESPDet : public dl::detect::DetectImpl {
 public:
     static inline constexpr float default_score_thr = 0.5;
     static inline constexpr float default_nms_thr = 0.7;
-    ESPDet(const char *model_name, float score_thr, float nms_thr);
+    ESPDet(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path = false);
 };
 
 } // namespace human_face_detect
@@ -70,10 +73,23 @@ public:
     } model_type_t;
 
     HumanFaceDetect(model_type_t model_type = static_cast<model_type_t>(CONFIG_DEFAULT_HUMAN_FACE_DETECT_MODEL),
-                    bool lazy_load = true);
+                    bool lazy_load = false);
+    HumanFaceDetect(const char *model_path,
+                    float score_thr = human_face_detect::ESPDet::default_score_thr,
+                    float nms_thr = human_face_detect::ESPDet::default_nms_thr,
+                    bool lazy_load = false);
+    HumanFaceDetect(const char *msr_model_path,
+                    const char *mnp_model_path,
+                    float msr_score_thr = human_face_detect::MSR::default_score_thr,
+                    float msr_nms_thr = human_face_detect::MSR::default_nms_thr,
+                    float mnp_score_thr = human_face_detect::MNP::default_score_thr,
+                    float mnp_nms_thr = human_face_detect::MNP::default_nms_thr,
+                    bool lazy_load = false);
 
 private:
     void load_model() override;
 
     model_type_t m_model_type;
+    std::string m_model_path;
+    std::string m_mnp_model_path;
 };

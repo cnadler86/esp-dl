@@ -17,20 +17,18 @@ std::vector<dl::cls::result_t> &ClsWrapper::run(const dl::image::img_t &img, run
 
 Cls &ClsWrapper::set_topk(int topk)
 {
+    m_topk = topk;
     if (m_model) {
         m_model->set_topk(m_topk);
-    } else {
-        m_topk = topk;
     }
     return *this;
 }
 
 Cls &ClsWrapper::set_score_thr(float score_thr)
 {
+    m_score_thr = score_thr;
     if (m_model) {
         m_model->set_score_thr(m_score_thr);
-    } else {
-        m_score_thr = score_thr;
     }
     return *this;
 }

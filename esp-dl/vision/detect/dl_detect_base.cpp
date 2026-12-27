@@ -18,10 +18,9 @@ std::list<dl::detect::result_t> &DetectWrapper::run(const dl::image::img_t &img)
 Detect &DetectWrapper::set_score_thr(float score_thr, int idx)
 {
     assert(idx == 0 || idx == 1);
+    m_score_thr[idx] = score_thr;
     if (m_model) {
         m_model->set_score_thr(score_thr, idx);
-    } else {
-        m_score_thr[idx] = score_thr;
     }
     return *this;
 }
@@ -29,12 +28,23 @@ Detect &DetectWrapper::set_score_thr(float score_thr, int idx)
 Detect &DetectWrapper::set_nms_thr(float nms_thr, int idx)
 {
     assert(idx == 0 || idx == 1);
+    m_nms_thr[idx] = nms_thr;
     if (m_model) {
         m_model->set_nms_thr(nms_thr, idx);
-    } else {
-        m_nms_thr[idx] = nms_thr;
     }
     return *this;
+}
+
+float DetectWrapper::get_score_thr(int idx)
+{
+    assert(idx == 0 || idx == 1);
+    return m_score_thr[idx];
+}
+
+float DetectWrapper::get_nms_thr(int idx)
+{
+    assert(idx == 0 || idx == 1);
+    return m_nms_thr[idx];
 }
 
 dl::Model *DetectWrapper::get_raw_model(int idx)

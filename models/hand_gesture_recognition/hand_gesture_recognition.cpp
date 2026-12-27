@@ -8,27 +8,30 @@ static const char *path = (const char *)hand_gesture_cls_espdl;
 static const char *path = "hand_gesture_cls";
 #else
 #if !defined(CONFIG_BSP_SD_MOUNT_POINT)
-#define CONFIG_BSP_SD_MOUNT_POINT "/sdcard"
+#define CONFIG_BSP_SD_MOUNT_POINT "/models"
 #endif
 #endif
 
 namespace hand_gesture_recognition {
 
-MobileNetV2::MobileNetV2(const char *model_name, int topk, float score_thr)
+MobileNetV2::MobileNetV2(const char *model_name, int topk, float score_thr, bool direct_vfs_path)
 {
+    if (direct_vfs_path) {
+        m_model = new dl::Model(model_name, fbs::MODEL_LOCATION_IN_SDCARD);
+    } else {
 #if !CONFIG_HAND_GESTURE_CLS_MODEL_IN_SDCARD
-    m_model = new dl::Model(
-        path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HAND_GESTURE_CLS_MODEL_LOCATION));
+        m_model = new dl::Model(
+            path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HAND_GESTURE_CLS_MODEL_LOCATION));
 #else
-    auto sd_path =
-        std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HAND_GESTURE_CLS_MODEL_SDCARD_DIR / model_name;
-    m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
+        auto sd_path =
+            std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HAND_GESTURE_CLS_MODEL_SDCARD_DIR / model_name;
+        m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
 #endif
+    }
     m_model->minimize();
     m_image_preprocessor =
         new dl::image::ImagePreprocessor(m_model, {123.675, 116.28, 103.53}, {58.395, 57.12, 57.375});
-    m_postprocessor =
-        new dl::cls::HandGestureClsPostprocessor(m_model, topk, std::numeric_limits<float>::lowest(), true);
+    m_postprocessor = new dl::cls::HandGestureClsPostprocessor(m_model, topk, score_thr, true);
 }
 
 std::vector<dl::cls::result_t> MobileNetV2::run_crop(const dl::image::img_t &img, const std::vector<int> &crop_area)
@@ -51,23 +54,41 @@ std::vector<dl::cls::result_t> MobileNetV2::run_crop(const dl::image::img_t &img
 
 } // namespace hand_gesture_recognition
 
-HandGestureCls::HandGestureCls(model_type_t model_type, bool lazy_load) : m_model_type(model_type)
+HandGestureCls::HandGestureCls(model_type_t model_type, bool lazy_load) :
+    m_cls_model(nullptr), m_model_type(model_type)
 {
+    this->m_model = nullptr;
     switch (model_type) {
     case model_type_t::MOBILENETV2_0_5_S8_V1:
         m_topk = hand_gesture_recognition::MobileNetV2::default_topk;
         m_score_thr = hand_gesture_recognition::MobileNetV2::default_score_thr;
         break;
     }
-    if (lazy_load) {
-        m_cls_model = nullptr;
-    } else {
+    if (!lazy_load) {
+        load_model();
+    }
+}
+
+HandGestureCls::HandGestureCls(const char *model_path, int topk, float score_thr, bool lazy_load) :
+    m_cls_model(nullptr),
+    m_model_type(model_type_t::MOBILENETV2_0_5_S8_V1),
+    m_model_path(model_path ? model_path : "")
+{
+    this->m_model = nullptr;
+    m_topk = topk;
+    m_score_thr = score_thr;
+    if (!lazy_load) {
         load_model();
     }
 }
 
 void HandGestureCls::load_model()
 {
+    if (!m_model_path.empty()) {
+        m_cls_model = new hand_gesture_recognition::MobileNetV2(m_model_path.c_str(), m_topk, m_score_thr, true);
+        this->m_model = m_cls_model;
+        return;
+    }
     switch (m_model_type) {
     case model_type_t::MOBILENETV2_0_5_S8_V1:
 #if CONFIG_FLASH_HAND_GESTURE_CLS_MOBILENETV2_0_5_S8_V1 || CONFIG_HAND_GESTURE_CLS_MODEL_IN_SDCARD
@@ -86,7 +107,6 @@ void HandGestureCls::load_model()
 std::vector<dl::cls::result_t> HandGestureCls::run_crop(const dl::image::img_t &img, const std::vector<int> &crop_area)
 {
     if (!m_cls_model) {
-        ESP_LOGW("hand_gesture_cls", "Model not loaded, loading now...");
         load_model();
     }
     return m_cls_model->run_crop(img, crop_area);
@@ -96,12 +116,19 @@ HandGestureRecognizer::HandGestureRecognizer(HandGestureCls::model_type_t model_
 {
 }
 
+HandGestureRecognizer::HandGestureRecognizer(const char *cls_model_path, bool lazy_load) :
+    m_cls(cls_model_path,
+          hand_gesture_recognition::MobileNetV2::default_topk,
+          hand_gesture_recognition::MobileNetV2::default_score_thr,
+          lazy_load)
+{
+}
+
 std::vector<dl::cls::result_t> HandGestureRecognizer::recognize(const dl::image::img_t &img,
                                                                 const std::list<dl::detect::result_t> &detect_res)
 {
     std::vector<dl::cls::result_t> results;
     if (detect_res.empty()) {
-        ESP_LOGW("HandGestureRecognizer", "Failed to recognize. No hand detected.");
         return {};
     }
     results.reserve(detect_res.size());
@@ -112,4 +139,10 @@ std::vector<dl::cls::result_t> HandGestureRecognizer::recognize(const dl::image:
         results.insert(results.end(), res.begin(), res.end());
     }
     return results;
+}
+
+std::vector<dl::cls::result_t> HandGestureRecognizer::recognize_one(const dl::image::img_t &img,
+                                                                    const std::vector<int> &crop_area)
+{
+    return m_cls.run_crop(img, crop_area);
 }

@@ -2,13 +2,14 @@
 
 #include "dl_detect_base.hpp"
 #include "dl_detect_pico_postprocessor.hpp"
+#include <string>
 
 namespace pedestrian_detect {
 class Pico : public dl::detect::DetectImpl {
 public:
     static constexpr float default_score_thr = 0.7;
     static constexpr float default_nms_thr = 0.5;
-    Pico(const char *model_name, float score_thr, float nms_thr);
+    Pico(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path = false);
 };
 } // namespace pedestrian_detect
 
@@ -16,10 +17,15 @@ class PedestrianDetect : public dl::detect::DetectWrapper {
 public:
     typedef enum { PICO_S8_V1 } model_type_t;
     PedestrianDetect(model_type_t model_type = static_cast<model_type_t>(CONFIG_DEFAULT_PEDESTRIAN_DETECT_MODEL),
-                     bool lazy_load = true);
+                     bool lazy_load = false);
+    PedestrianDetect(const char *model_path,
+                     float score_thr = pedestrian_detect::Pico::default_score_thr,
+                     float nms_thr = pedestrian_detect::Pico::default_nms_thr,
+                     bool lazy_load = false);
 
 private:
     void load_model() override;
 
     model_type_t m_model_type;
+    std::string m_model_path;
 };

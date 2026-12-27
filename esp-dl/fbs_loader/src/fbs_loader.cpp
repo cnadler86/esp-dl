@@ -1,6 +1,10 @@
 #include "fbs_loader.hpp"
 #include "esp_idf_version.h"
 
+extern "C" {
+#include "esp_dl_mpfile_wrapper.h"
+}
+
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 #include "psa/crypto.h"
 #else
@@ -11,6 +15,16 @@
 static const char *TAG = "FbsLoader";
 
 namespace fbs {
+
+// Guard esp_dl_mp_open with esp_dl_mp_isfile so missing files never raise
+// a MicroPython OSError via nlr_jump across C++ stack frames.
+static esp_dl_mp_file_t *mp_open_rb(const char *path)
+{
+    if (!path || !esp_dl_mp_isfile(path)) {
+        return nullptr;
+    }
+    return esp_dl_mp_open(path, "rb");
+}
 
 // Keep the loader compatible with ESP-IDF's crypto API transition in v6.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
@@ -155,14 +169,18 @@ fbs_file_format_t get_model_format(const char *fbs_buf, model_location_type_t mo
         memcpy(str, fbs_buf, 4);
         str[4] = '\0';
     } else {
-        FILE *f = fopen(fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb(fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", fbs_buf);
             return FBS_FILE_FORMAT_UNK;
         }
-        fread(str, 4, 1, f);
+        int nread = esp_dl_mp_readinto(f, str, 4);
+        esp_dl_mp_close(f);
+        if (nread != 4) {
+            ESP_LOGE(TAG, "Failed to read header from %s.", fbs_buf);
+            return FBS_FILE_FORMAT_UNK;
+        }
         str[4] = '\0';
-        fclose(f);
     }
 
     if (strcmp(str, "EDL1") == 0) {
@@ -200,22 +218,22 @@ esp_err_t get_model_offset_by_index(const char *fbs_buf,
         offset = header[entry_word + index * 3];
         return ESP_OK;
     } else {
-        FILE *f = fopen(fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb(fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", fbs_buf);
             return ESP_FAIL;
         }
-        fseek(f, num_byte, SEEK_SET);
-        uint32_t model_num;
-        fread(&model_num, 4, 1, f);
+        esp_dl_mp_seek(f, num_byte, ESP_DL_MP_SEEK_SET);
+        uint32_t model_num = 0;
+        esp_dl_mp_readinto(f, &model_num, 4);
         if (index >= model_num) {
             ESP_LOGE(TAG, "The model index is out of range.");
-            fclose(f);
+            esp_dl_mp_close(f);
             return ESP_FAIL;
         }
-        fseek(f, entry_byte + 12 * index, SEEK_SET);
-        fread(&offset, 4, 1, f);
-        fclose(f);
+        esp_dl_mp_seek(f, entry_byte + 12 * index, ESP_DL_MP_SEEK_SET);
+        esp_dl_mp_readinto(f, &offset, 4);
+        esp_dl_mp_close(f);
         return ESP_OK;
     }
 }
@@ -246,31 +264,31 @@ esp_err_t get_model_offset_by_name(const char *fbs_buf,
         ESP_LOGE(TAG, "Model %s is not found.", name);
         return ESP_FAIL;
     } else {
-        FILE *f = fopen(fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb(fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", fbs_buf);
             return ESP_FAIL;
         }
-        fseek(f, num_byte, SEEK_SET);
-        uint32_t model_num;
-        fread(&model_num, 4, 1, f);
-        uint32_t name_offset, name_length;
-        for (int i = 0; i < model_num; i++) {
-            fseek(f, entry_byte + 12 * i + 4, SEEK_SET);
-            fread(&name_offset, 4, 1, f);
-            fread(&name_length, 4, 1, f);
+        esp_dl_mp_seek(f, num_byte, ESP_DL_MP_SEEK_SET);
+        uint32_t model_num = 0;
+        esp_dl_mp_readinto(f, &model_num, 4);
+        uint32_t name_offset = 0, name_length = 0;
+        for (int i = 0; i < (int)model_num; i++) {
+            esp_dl_mp_seek(f, entry_byte + 12 * i + 4, ESP_DL_MP_SEEK_SET);
+            esp_dl_mp_readinto(f, &name_offset, 4);
+            esp_dl_mp_readinto(f, &name_length, 4);
             std::string model_name(name_length, '\0');
-            fseek(f, name_offset, SEEK_SET);
-            fread(model_name.data(), name_length, 1, f);
+            esp_dl_mp_seek(f, name_offset, ESP_DL_MP_SEEK_SET);
+            esp_dl_mp_readinto(f, model_name.data(), name_length);
             if (model_name == std::string(name)) {
-                fseek(f, entry_byte + 12 * i, SEEK_SET);
-                fread(&offset, 4, 1, f);
-                fclose(f);
+                esp_dl_mp_seek(f, entry_byte + 12 * i, ESP_DL_MP_SEEK_SET);
+                esp_dl_mp_readinto(f, &offset, 4);
+                esp_dl_mp_close(f);
                 return ESP_OK;
             }
         }
         ESP_LOGE(TAG, "Model %s is not found.", name);
-        fclose(f);
+        esp_dl_mp_close(f);
         return ESP_FAIL;
     }
 }
@@ -300,14 +318,14 @@ FbsModel *create_fbs_model(const char *fbs_buf,
             model_buf += 16;
         }
     } else {
-        FILE *f = fopen(fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb(fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", fbs_buf);
             return nullptr;
         }
-        fseek(f, offset + 4, SEEK_SET);
-        fread(&mode, 4, 1, f);
-        fread(&size, 4, 1, f);
+        esp_dl_mp_seek(f, offset + 4, ESP_DL_MP_SEEK_SET);
+        esp_dl_mp_readinto(f, &mode, 4);
+        esp_dl_mp_readinto(f, &size, 4);
         model_buf = (char *)dl::tool::malloc_aligned(size, MALLOC_CAP_DEFAULT);
         if (!model_buf) {
             ESP_LOGE(
@@ -316,13 +334,19 @@ FbsModel *create_fbs_model(const char *fbs_buf,
                 size / 1024.f,
                 heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024.f,
                 heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024.f);
+            esp_dl_mp_close(f);
             return nullptr;
         }
         if (format == FBS_FILE_FORMAT_EDL2 || format == FBS_FILE_FORMAT_PDL2 || format == FBS_FILE_FORMAT_PDL3) {
-            fseek(f, 4, SEEK_CUR);
+            esp_dl_mp_seek(f, 4, ESP_DL_MP_SEEK_CUR);
         }
-        fread(model_buf, size, 1, f);
-        fclose(f);
+        int nread = esp_dl_mp_readinto(f, model_buf, size);
+        esp_dl_mp_close(f);
+        if (nread != (int)size) {
+            ESP_LOGE(TAG, "Failed to read full model %s (%d/%lu bytes).", fbs_buf, nread, (unsigned long)size);
+            heap_caps_free(model_buf);
+            return nullptr;
+        }
     }
 
     assert(mode == 0 || mode == 1);
@@ -503,14 +527,14 @@ int FbsLoader::get_model_num()
             uint32_t *header = (uint32_t *)m_fbs_buf;
             model_num = header[pack_model_num_word(format)];
         } else {
-            FILE *f = fopen((const char *)m_fbs_buf, "rb");
+            esp_dl_mp_file_t *f = mp_open_rb((const char *)m_fbs_buf);
             if (!f) {
                 ESP_LOGE(TAG, "Failed to open %s.", (const char *)m_fbs_buf);
                 return 0;
             }
-            fseek(f, pack_model_num_byte(format), SEEK_SET);
-            fread(&model_num, 4, 1, f);
-            fclose(f);
+            esp_dl_mp_seek(f, pack_model_num_byte(format), ESP_DL_MP_SEEK_SET);
+            esp_dl_mp_readinto(f, &model_num, 4);
+            esp_dl_mp_close(f);
         }
         return model_num;
     } else if (format == FBS_FILE_FORMAT_EDL1 || format == FBS_FILE_FORMAT_EDL2) {
@@ -546,25 +570,25 @@ void FbsLoader::list_models()
                 ESP_LOGI(TAG, "model name: %s, index:%d", name.c_str(), i);
             }
         } else {
-            FILE *f = fopen((const char *)m_fbs_buf, "rb");
+            esp_dl_mp_file_t *f = mp_open_rb((const char *)m_fbs_buf);
             if (!f) {
                 ESP_LOGE(TAG, "Failed to open %s.", (const char *)m_fbs_buf);
                 return;
             }
-            fseek(f, pack_model_num_byte(format), SEEK_SET);
-            uint32_t model_num;
-            fread(&model_num, 4, 1, f);
-            uint32_t name_offset, name_length;
-            for (int i = 0; i < model_num; i++) {
-                fseek(f, entry_byte + 12 * i + 4, SEEK_SET);
-                fread(&name_offset, 4, 1, f);
-                fread(&name_length, 4, 1, f);
+            esp_dl_mp_seek(f, pack_model_num_byte(format), ESP_DL_MP_SEEK_SET);
+            uint32_t model_num = 0;
+            esp_dl_mp_readinto(f, &model_num, 4);
+            uint32_t name_offset = 0, name_length = 0;
+            for (int i = 0; i < (int)model_num; i++) {
+                esp_dl_mp_seek(f, entry_byte + 12 * i + 4, ESP_DL_MP_SEEK_SET);
+                esp_dl_mp_readinto(f, &name_offset, 4);
+                esp_dl_mp_readinto(f, &name_length, 4);
                 std::string name(name_length, '\0');
-                fseek(f, name_offset, SEEK_SET);
-                fread(name.data(), name_length, 1, f);
+                esp_dl_mp_seek(f, name_offset, ESP_DL_MP_SEEK_SET);
+                esp_dl_mp_readinto(f, name.data(), name_length);
                 ESP_LOGI(TAG, "model name: %s, index:%d", name.c_str(), i);
             }
-            fclose(f);
+            esp_dl_mp_close(f);
         }
     } else if (format == FBS_FILE_FORMAT_EDL1 || format == FBS_FILE_FORMAT_EDL2) {
         ESP_LOGI(TAG, "There is only one model in the flatbuffers without model name.");
@@ -597,28 +621,28 @@ std::string FbsLoader::get_model_name(int model_index)
         uint32_t name_length = header[entry_word + 3 * model_index + 2];
         return std::string((const char *)m_fbs_buf + name_offset, name_length);
     } else {
-        FILE *f = fopen((const char *)m_fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb((const char *)m_fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", (const char *)m_fbs_buf);
             return std::string();
         }
-        fseek(f, pack_model_num_byte(format), SEEK_SET);
-        uint32_t model_num;
-        fread(&model_num, 4, 1, f);
+        esp_dl_mp_seek(f, pack_model_num_byte(format), ESP_DL_MP_SEEK_SET);
+        uint32_t model_num = 0;
+        esp_dl_mp_readinto(f, &model_num, 4);
         if (model_index < 0 || static_cast<uint32_t>(model_index) >= model_num) {
             ESP_LOGE(TAG, "The model index is out of range.");
-            fclose(f);
+            esp_dl_mp_close(f);
             return std::string();
         }
-        fseek(f, entry_byte + 12 * model_index + 4, SEEK_SET);
-        uint32_t name_offset;
-        uint32_t name_length;
-        fread(&name_offset, 4, 1, f);
-        fread(&name_length, 4, 1, f);
+        esp_dl_mp_seek(f, entry_byte + 12 * model_index + 4, ESP_DL_MP_SEEK_SET);
+        uint32_t name_offset = 0;
+        uint32_t name_length = 0;
+        esp_dl_mp_readinto(f, &name_offset, 4);
+        esp_dl_mp_readinto(f, &name_length, 4);
         std::string name(name_length, '\0');
-        fseek(f, name_offset, SEEK_SET);
-        fread(name.data(), name_length, 1, f);
-        fclose(f);
+        esp_dl_mp_seek(f, name_offset, ESP_DL_MP_SEEK_SET);
+        esp_dl_mp_readinto(f, name.data(), name_length);
+        esp_dl_mp_close(f);
         return name;
     }
 }
@@ -645,14 +669,14 @@ esp_err_t FbsLoader::get_package_version(char *out_version, size_t out_size)
     if (m_location != MODEL_LOCATION_IN_SDCARD) {
         memcpy(version, (const char *)m_fbs_buf + PDL3_VERSION_OFFSET, PDL3_VERSION_SIZE);
     } else {
-        FILE *f = fopen((const char *)m_fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb((const char *)m_fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", (const char *)m_fbs_buf);
             return ESP_FAIL;
         }
-        fseek(f, PDL3_VERSION_OFFSET, SEEK_SET);
-        fread(version, PDL3_VERSION_SIZE, 1, f);
-        fclose(f);
+        esp_dl_mp_seek(f, PDL3_VERSION_OFFSET, ESP_DL_MP_SEEK_SET);
+        esp_dl_mp_readinto(f, version, PDL3_VERSION_SIZE);
+        esp_dl_mp_close(f);
     }
     version[PDL3_VERSION_SIZE - 1] = '\0'; // guarantee termination
     strlcpy(out_version, version, out_size);
@@ -673,14 +697,14 @@ uint32_t FbsLoader::get_package_size()
     if (m_location != MODEL_LOCATION_IN_SDCARD) {
         memcpy(&package_size, (const char *)m_fbs_buf + PDL3_PACKAGE_SIZE_OFFSET, sizeof(uint32_t));
     } else {
-        FILE *f = fopen((const char *)m_fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb((const char *)m_fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", (const char *)m_fbs_buf);
             return 0;
         }
-        fseek(f, PDL3_PACKAGE_SIZE_OFFSET, SEEK_SET);
-        fread(&package_size, sizeof(uint32_t), 1, f);
-        fclose(f);
+        esp_dl_mp_seek(f, PDL3_PACKAGE_SIZE_OFFSET, ESP_DL_MP_SEEK_SET);
+        esp_dl_mp_readinto(f, &package_size, sizeof(uint32_t));
+        esp_dl_mp_close(f);
     }
     return package_size;
 }
@@ -702,14 +726,14 @@ esp_err_t FbsLoader::get_package_sha256(uint8_t out_sha256[32])
     if (m_location != MODEL_LOCATION_IN_SDCARD) {
         memcpy(out_sha256, (const char *)m_fbs_buf + PDL3_SHA256_OFFSET, PDL3_SHA256_SIZE);
     } else {
-        FILE *f = fopen((const char *)m_fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb((const char *)m_fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", (const char *)m_fbs_buf);
             return ESP_FAIL;
         }
-        fseek(f, PDL3_SHA256_OFFSET, SEEK_SET);
-        fread(out_sha256, PDL3_SHA256_SIZE, 1, f);
-        fclose(f);
+        esp_dl_mp_seek(f, PDL3_SHA256_OFFSET, ESP_DL_MP_SEEK_SET);
+        esp_dl_mp_readinto(f, out_sha256, PDL3_SHA256_SIZE);
+        esp_dl_mp_close(f);
     }
     return ESP_OK;
 }
@@ -755,7 +779,7 @@ esp_err_t FbsLoader::calc_package_sha256(uint8_t out_sha256[32])
             ret = ESP_FAIL;
         }
     } else {
-        FILE *f = fopen((const char *)m_fbs_buf, "rb");
+        esp_dl_mp_file_t *f = mp_open_rb((const char *)m_fbs_buf);
         if (!f) {
             ESP_LOGE(TAG, "Failed to open %s.", (const char *)m_fbs_buf);
             sha256_free(&ctx);
@@ -764,7 +788,7 @@ esp_err_t FbsLoader::calc_package_sha256(uint8_t out_sha256[32])
         const size_t chunk_size = 1024;
         uint8_t *chunk = (uint8_t *)malloc(chunk_size);
         if (!chunk) {
-            fclose(f);
+            esp_dl_mp_close(f);
             sha256_free(&ctx);
             return ESP_ERR_NO_MEM;
         }
@@ -772,7 +796,7 @@ esp_err_t FbsLoader::calc_package_sha256(uint8_t out_sha256[32])
         uint32_t consumed = 0;
         while (remaining > 0 && ret == ESP_OK) {
             size_t to_read = remaining < chunk_size ? remaining : chunk_size;
-            if (fread(chunk, 1, to_read, f) != to_read) {
+            if (esp_dl_mp_readinto(f, chunk, to_read) != (int)to_read) {
                 ret = ESP_FAIL;
                 break;
             }
@@ -791,7 +815,7 @@ esp_err_t FbsLoader::calc_package_sha256(uint8_t out_sha256[32])
             remaining -= to_read;
         }
         free(chunk);
-        fclose(f);
+        esp_dl_mp_close(f);
     }
 
     if (ret == ESP_OK && sha256_finish(&ctx, out_sha256) != 0) {

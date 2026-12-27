@@ -8,21 +8,26 @@ static const char *path = (const char *)human_face_feat_espdl;
 static const char *path = "human_face_feat";
 #else
 #if !defined(CONFIG_BSP_SD_MOUNT_POINT)
-#define CONFIG_BSP_SD_MOUNT_POINT "/sdcard"
+#define CONFIG_BSP_SD_MOUNT_POINT "/models"
 #endif
 #endif
+
 namespace human_face_recognition {
 
-MFN::MFN(const char *model_name)
+MFN::MFN(const char *model_name, bool direct_vfs_path)
 {
+    if (direct_vfs_path) {
+        m_model = new dl::Model(model_name, fbs::MODEL_LOCATION_IN_SDCARD);
+    } else {
 #if !CONFIG_HUMAN_FACE_FEAT_MODEL_IN_SDCARD
-    m_model =
-        new dl::Model(path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_FEAT_MODEL_LOCATION));
+        m_model =
+            new dl::Model(path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_HUMAN_FACE_FEAT_MODEL_LOCATION));
 #else
-    auto sd_path =
-        std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_FEAT_MODEL_SDCARD_DIR / model_name;
-    m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
+        auto sd_path =
+            std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_HUMAN_FACE_FEAT_MODEL_SDCARD_DIR / model_name;
+        m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
 #endif
+    }
     m_model->minimize();
     m_image_preprocessor =
         new dl::image::FeatImagePreprocessor(m_model, {127.5, 127.5, 127.5}, {127.5, 127.5, 127.5}, true);
@@ -33,15 +38,27 @@ MFN::MFN(const char *model_name)
 
 HumanFaceFeat::HumanFaceFeat(model_type_t model_type, bool lazy_load) : m_model_type(model_type)
 {
-    if (lazy_load) {
-        m_model = nullptr;
-    } else {
+    m_model = nullptr;
+    if (!lazy_load) {
+        load_model();
+    }
+}
+
+HumanFaceFeat::HumanFaceFeat(const char *model_path, bool lazy_load) :
+    m_model_type(model_type_t::MFN_S8_V1), m_model_path(model_path ? model_path : "")
+{
+    m_model = nullptr;
+    if (!lazy_load) {
         load_model();
     }
 }
 
 void HumanFaceFeat::load_model()
 {
+    if (!m_model_path.empty()) {
+        m_model = new human_face_recognition::MFN(m_model_path.c_str(), true);
+        return;
+    }
     switch (m_model_type) {
     case model_type_t::MFN_S8_V1:
 #if CONFIG_FLASH_HUMAN_FACE_FEAT_MFN_S8_V1 || CONFIG_HUMAN_FACE_FEAT_MODEL_IN_SDCARD
@@ -74,6 +91,16 @@ HumanFaceRecognizer::HumanFaceRecognizer(const std::string &db_path,
     }
 }
 
+HumanFaceRecognizer::HumanFaceRecognizer(const std::string &db_path, const char *feat_model_path, bool lazy_load) :
+    m_feat(feat_model_path, lazy_load), m_db_path(db_path), m_thr(0.5), m_top_k(1)
+{
+    if (lazy_load) {
+        m_db = nullptr;
+    } else {
+        m_db = new dl::recognition::DataBase(m_db_path, m_feat.get_feat_len());
+    }
+}
+
 HumanFaceRecognizer::~HumanFaceRecognizer()
 {
     delete m_db;
@@ -85,7 +112,6 @@ std::vector<dl::recognition::result_t> HumanFaceRecognizer::recognize(const dl::
     if (!m_db) {
         m_db = new dl::recognition::DataBase(m_db_path, m_feat.get_feat_len());
     }
-    std::vector<std::vector<dl::recognition::result_t>> res;
     if (detect_res.empty()) {
         ESP_LOGW("HumanFaceRecognizer", "Failed to recognize. No face detected.");
         return {};
@@ -104,7 +130,10 @@ std::vector<dl::recognition::result_t> HumanFaceRecognizer::recognize(const dl::
     }
 }
 
-esp_err_t HumanFaceRecognizer::enroll(const dl::image::img_t &img, const std::list<dl::detect::result_t> &detect_res)
+esp_err_t HumanFaceRecognizer::enroll(const dl::image::img_t &img,
+                                      const std::list<dl::detect::result_t> &detect_res,
+                                      const char *name,
+                                      uint16_t *new_id)
 {
     if (!m_db) {
         m_db = new dl::recognition::DataBase(m_db_path, m_feat.get_feat_len());
@@ -114,7 +143,7 @@ esp_err_t HumanFaceRecognizer::enroll(const dl::image::img_t &img, const std::li
         return ESP_FAIL;
     } else if (detect_res.size() == 1) {
         auto feat = m_feat.run(img, detect_res.back().keypoint);
-        return m_db->enroll_feat(feat);
+        return m_db->enroll_feat(feat, name, new_id);
     } else {
         auto max_detect_res =
             std::max_element(detect_res.begin(),
@@ -123,7 +152,7 @@ esp_err_t HumanFaceRecognizer::enroll(const dl::image::img_t &img, const std::li
                                  return a.box_area() < b.box_area();
                              });
         auto feat = m_feat.run(img, max_detect_res->keypoint);
-        return m_db->enroll_feat(feat);
+        return m_db->enroll_feat(feat, name, new_id);
     }
 }
 
@@ -157,6 +186,14 @@ int HumanFaceRecognizer::get_num_feats()
         m_db = new dl::recognition::DataBase(m_db_path, m_feat.get_feat_len());
     }
     return m_db->get_num_feats();
+}
+
+void HumanFaceRecognizer::print()
+{
+    if (!m_db) {
+        m_db = new dl::recognition::DataBase(m_db_path, m_feat.get_feat_len());
+    }
+    m_db->print();
 }
 
 HumanFaceFeat *HumanFaceRecognizer::get_feat_model()

@@ -1,13 +1,18 @@
 #pragma once
 #include "dl_detect_base.hpp"
 #include "dl_detect_yolo11_postprocessor.hpp"
+#include <string>
 
 namespace coco_detect {
 class Yolo11n : public dl::detect::DetectImpl {
 public:
     static constexpr float default_score_thr = 0.25;
     static constexpr float default_nms_thr = 0.7;
-    Yolo11n(const char *model_name, float score_thr, float nms_thr);
+    Yolo11n(const char *model_name,
+            float score_thr = default_score_thr,
+            float nms_thr = default_nms_thr,
+            bool param_copy = true,
+            bool direct_vfs_path = false);
 };
 } // namespace coco_detect
 
@@ -17,11 +22,19 @@ public:
         YOLO11N_S8_V1,
         YOLO11N_320_S8_V1,
     } model_type_t;
+
     COCODetect(model_type_t model_type = static_cast<model_type_t>(CONFIG_DEFAULT_COCO_DETECT_MODEL),
-               bool lazy_load = true);
+               bool param_copy = true,
+               bool lazy_load = false);
+    COCODetect(const char *model_path,
+               float score_thr = coco_detect::Yolo11n::default_score_thr,
+               float nms_thr = coco_detect::Yolo11n::default_nms_thr,
+               bool lazy_load = false);
 
 private:
     void load_model() override;
 
     model_type_t m_model_type;
+    bool m_param_copy;
+    std::string m_model_path;
 };

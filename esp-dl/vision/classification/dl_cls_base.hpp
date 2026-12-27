@@ -30,6 +30,8 @@ public:
                                         runtime_mode_t mode = RUNTIME_MODE_SINGLE_CORE) override;
     Cls &set_topk(int topk) override;
     Cls &set_score_thr(float score_thr) override;
+    int get_topk() const { return m_topk; }
+    float get_score_thr() const { return m_score_thr; }
     dl::Model *get_raw_model() override;
 };
 

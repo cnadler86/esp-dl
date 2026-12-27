@@ -9,19 +9,25 @@ static const char *path = (const char *)dog_detect_espdl;
 static const char *path = "dog_det";
 #else
 #if !defined(CONFIG_BSP_SD_MOUNT_POINT)
-#define CONFIG_BSP_SD_MOUNT_POINT "/sdcard"
+#define CONFIG_BSP_SD_MOUNT_POINT "/models"
 #endif
 #endif
+
 namespace dog_detect {
-ESPDet::ESPDet(const char *model_name, float score_thr, float nms_thr)
+ESPDet::ESPDet(const char *model_name, float score_thr, float nms_thr, bool direct_vfs_path)
 {
+    if (direct_vfs_path) {
+        m_model = new dl::Model(model_name, fbs::MODEL_LOCATION_IN_SDCARD);
+    } else {
 #if !CONFIG_DOG_DETECT_MODEL_IN_SDCARD
-    m_model =
-        new dl::Model(path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_DOG_DETECT_MODEL_LOCATION));
+        m_model =
+            new dl::Model(path, model_name, static_cast<fbs::model_location_type_t>(CONFIG_DOG_DETECT_MODEL_LOCATION));
 #else
-    auto sd_path = std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_DOG_DETECT_MODEL_SDCARD_DIR / model_name;
-    m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
+        auto sd_path =
+            std::filesystem::path(CONFIG_BSP_SD_MOUNT_POINT) / CONFIG_DOG_DETECT_MODEL_SDCARD_DIR / model_name;
+        m_model = new dl::Model(sd_path.c_str(), fbs::MODEL_LOCATION_IN_SDCARD);
 #endif
+    }
     m_model->minimize();
     m_image_preprocessor = new dl::image::ImagePreprocessor(m_model, {0, 0, 0}, {255, 255, 255});
     m_image_preprocessor->enable_letterbox({114, 114, 114});
@@ -33,6 +39,7 @@ ESPDet::ESPDet(const char *model_name, float score_thr, float nms_thr)
 
 DogDetect::DogDetect(model_type_t model_type, bool lazy_load) : m_model_type(model_type)
 {
+    m_model = nullptr;
     switch (model_type) {
     case model_type_t::ESPDET_PICO_224_224_DOG:
     case model_type_t::ESPDET_PICO_416_416_DOG:
@@ -40,15 +47,28 @@ DogDetect::DogDetect(model_type_t model_type, bool lazy_load) : m_model_type(mod
         m_nms_thr[0] = dog_detect::ESPDet::default_nms_thr;
         break;
     }
-    if (lazy_load) {
-        m_model = nullptr;
-    } else {
+    if (!lazy_load) {
+        load_model();
+    }
+}
+
+DogDetect::DogDetect(const char *model_path, float score_thr, float nms_thr, bool lazy_load) :
+    m_model_type(model_type_t::ESPDET_PICO_224_224_DOG), m_model_path(model_path ? model_path : "")
+{
+    m_model = nullptr;
+    m_score_thr[0] = score_thr;
+    m_nms_thr[0] = nms_thr;
+    if (!lazy_load) {
         load_model();
     }
 }
 
 void DogDetect::load_model()
 {
+    if (!m_model_path.empty()) {
+        m_model = new dog_detect::ESPDet(m_model_path.c_str(), m_score_thr[0], m_nms_thr[0], true);
+        return;
+    }
     switch (m_model_type) {
     case model_type_t::ESPDET_PICO_224_224_DOG:
 #if CONFIG_FLASH_ESPDET_PICO_224_224_DOG || CONFIG_DOG_DETECT_MODEL_IN_SDCARD

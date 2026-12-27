@@ -36,6 +36,7 @@ set(include_dirs    ./dl
                     ./vision/classification
                     ./audio/common
                     ./audio/speech_features
+                    ../../src/lib
                     )
 
 if(CONFIG_IDF_TARGET_ESP32)
@@ -76,6 +77,9 @@ set(requires        dl_fft
 
 idf_component_register(SRC_DIRS ${src_dirs} EXCLUDE_SRCS ${exclude_srcs} INCLUDE_DIRS ${include_dirs} REQUIRES ${requires})
 
+# Set C++20 standard for this component (required for concepts/requires clauses)
+set_target_properties(${COMPONENT_LIB} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
 # Pack/strip must run AFTER every model component's CMakeLists has called
 # esp_dl_strip_add(). Same defer point as esp-dl_flasher (end of the
 # top-level source directory).
@@ -86,7 +90,7 @@ component_compile_options(-ffast-math -O3 -Wno-error=format=-Wno-format)
 add_prebuilt_library(fbs_model fbs_loader/lib/${IDF_TARGET}/libfbs_model.a)
 target_link_libraries(${COMPONENT_LIB} PRIVATE fbs_model)
 
-# component_compile_options(-ffast-math -frtti -O3 -Wno-error=format=-Wno-format)
+component_compile_options(-ffast-math -frtti -O3 -Wno-error=format=-Wno-format)
 # GCC 14.4 -Wstringop-overflow false-positives on std::vector<int>'s
 # initializer-list constructor once _M_range_initialize_n is left out of line:
 # it treats operator new as a 4-byte object while the copy length stays variable.
